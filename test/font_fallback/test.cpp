@@ -244,10 +244,7 @@ public:
         if (it == font_map_.end()) {
             return Err(FontProviderError::kFontNotFound);
         }
-        backing_.SetLanguage(it->second.lang);
-        auto res = backing_.GetFontFace(it->second.real_name);
-        backing_.SetLanguage(lang_);
-        return res;
+        return ResolveMappedFont(it->second);
     }
 
     Result<FontfaceInfo, FontProviderError> GetFallbackFontFace(uint32_t ucs4,
@@ -260,19 +257,27 @@ public:
         if (fallback_error_) {
             return Err(FontProviderError(*fallback_error_));
         }
-        Result<FontfaceInfo, FontProviderError> res = Err(FontProviderError::kCodePointNotFound);
+        return ResolveFallbackFont(ucs4, base_family_name);
+    }
+private:
+    struct MappedFont {
+        std::string real_name;
+        uint32_t lang = 0;
+    };
+
+    Result<FontfaceInfo, FontProviderError> ResolveMappedFont(const MappedFont& mapped) {
+        backing_.SetLanguage(mapped.lang);
+        auto res = backing_.GetFontFace(mapped.real_name);
+        backing_.SetLanguage(lang_);
+        return res;
+    }
+
+    Result<FontfaceInfo, FontProviderError> ResolveFallbackFont(uint32_t ucs4, std::string_view base_family_name) {
         auto cp_it = codepoint_fallback_map_.find(ucs4);
-        if (cp_it != codepoint_fallback_map_.end()) {
-            backing_.SetLanguage(cp_it->second.lang);
-            res = backing_.GetFontFace(cp_it->second.real_name);
-            backing_.SetLanguage(lang_);
-        } else if (forced_fallback_) {
-            backing_.SetLanguage(forced_fallback_->lang);
-            res = backing_.GetFontFace(forced_fallback_->real_name);
-            backing_.SetLanguage(lang_);
-        } else {
-            res = backing_.GetFallbackFontFace(ucs4, base_family_name);
-        }
+        auto res = cp_it != codepoint_fallback_map_.end()
+                       ? ResolveMappedFont(cp_it->second)
+                       : (forced_fallback_ ? ResolveMappedFont(*forced_fallback_)
+                                           : backing_.GetFallbackFontFace(ucs4, base_family_name));
         if (res.is_ok()) {
             if (fallback_empty_source_) {
                 res.value().filename.clear();
@@ -287,11 +292,6 @@ public:
         }
         return res;
     }
-private:
-    struct MappedFont {
-        std::string real_name;
-        uint32_t lang = 0;
-    };
 
     FontProvider& backing_;
     uint32_t lang_ = 0;

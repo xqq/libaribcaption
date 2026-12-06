@@ -432,14 +432,10 @@ auto FontProviderDirectWrite::GetFallbackFontFace(uint32_t ucs4, std::string_vie
         return Err(FontProviderError::kCodePointNotFound);
     }
 
-    auto result = BuildFontfaceInfo(std::move(mapped_font));
-    if (result.is_ok() && scale > 0.0f) {
-        static_cast<FontfaceInfoPrivateDirectWrite*>(result.value().provider_priv.get())->scale = scale;
-    }
-    return result;
+    return BuildFontfaceInfo(std::move(mapped_font), scale);
 }
 
-auto FontProviderDirectWrite::BuildFontfaceInfo(ComPtr<IDWriteFont> dwrite_font)
+auto FontProviderDirectWrite::BuildFontfaceInfo(ComPtr<IDWriteFont> dwrite_font, float scale)
     -> Result<FontfaceInfo, FontProviderError> {
     ComPtr<IDWriteFontFamily> dwrite_font_family;
     HRESULT hr = dwrite_font->GetFontFamily(&dwrite_font_family);
@@ -533,6 +529,9 @@ auto FontProviderDirectWrite::BuildFontfaceInfo(ComPtr<IDWriteFont> dwrite_font)
     auto fontface_info_private = std::make_unique<FontfaceInfoPrivateDirectWrite>();
     fontface_info_private->font = std::move(dwrite_font);
     fontface_info_private->fontface = std::move(dwrite_fontface);
+    if (scale > 0.0f) {
+        fontface_info_private->scale = scale;
+    }
 
     fontface_info.provider_priv = std::move(fontface_info_private);
 

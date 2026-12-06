@@ -54,7 +54,7 @@ public:
 public:
     ComPtr<IDWriteFactory> GetDWriteFactory();
 private:
-    Result<FontfaceInfo, FontProviderError> BuildFontfaceInfo(ComPtr<IDWriteFont> dwrite_font);
+    Result<FontfaceInfo, FontProviderError> BuildFontfaceInfo(ComPtr<IDWriteFont> dwrite_font, float scale = 1.0f);
 private:
     std::shared_ptr<Logger> log_;
 

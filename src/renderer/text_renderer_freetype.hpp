@@ -70,11 +70,19 @@ private:
         kInvalidInfo,      // Missing family_name and postscript_name when face_index < 0
     };
 
+    struct FTLibraryDeleter {
+        void operator()(FT_Library lib) const noexcept { FT_Done_FreeType(lib); }
+    };
+
+    struct FTFaceDeleter {
+        void operator()(FT_Face face) const noexcept { FT_Done_Face(face); }
+    };
+
     // Owns an FT_Face and the memory buffer it may reference
     // The face is always closed before the buffer is freed
     struct FTFaceHolder {
         FTFaceHolder() = default;
-        FTFaceHolder(std::vector<uint8_t>&& data, ScopedHolder<FT_Face>&& face)
+        FTFaceHolder(std::vector<uint8_t>&& data, ScopedHolder<FT_Face, FTFaceDeleter>&& face)
             : data(std::move(data)), face(std::move(face)) {}
         FTFaceHolder(FTFaceHolder&&) noexcept = default;
 
@@ -97,7 +105,7 @@ private:
 
         // data is declared before `face`, so destruction also closes the face first
         std::vector<uint8_t> data;
-        ScopedHolder<FT_Face> face;
+        ScopedHolder<FT_Face, FTFaceDeleter> face;
     };
 
     struct FontSlot {
@@ -135,7 +143,7 @@ private:
     uint32_t iso6392_language_code_ = 0;
     std::vector<std::string> font_family_;
 
-    ScopedHolder<FT_Library> library_;
+    ScopedHolder<FT_Library, FTLibraryDeleter> library_;
     std::vector<FontSlot> font_slots_;
     std::vector<FontSlot> system_fallback_slots_;
     std::optional<size_t> main_slot_index_;

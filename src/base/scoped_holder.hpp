@@ -20,30 +20,67 @@
 #define ARIBCAPTION_SCOPED_HOLDER_HPP
 
 #include <memory>
+#include <type_traits>
+#include <utility>
 
 namespace aribcaption {
 
-template <class T, class Deleter = void(*)(T)>
-class ScopedHolder {
+namespace internal {
+
+template <class Deleter, bool UseEBO = std::is_empty_v<Deleter> && !std::is_final_v<Deleter>>
+class DeleterStorage {
 public:
-    ScopedHolder() : inner_(0), deleter_(nullptr) {}
+    DeleterStorage() noexcept(std::is_nothrow_default_constructible_v<Deleter>) : deleter_{} {}
+    explicit DeleterStorage(Deleter deleter) noexcept(std::is_nothrow_move_constructible_v<Deleter>)
+        : deleter_(std::move(deleter)) {}
 
-    ScopedHolder(T inner, Deleter deleter) : inner_(inner), deleter_(deleter) {}
+    Deleter& GetDeleter() noexcept { return deleter_; }
+    const Deleter& GetDeleter() const noexcept { return deleter_; }
 
-    template <class ParamType, class RetType>
-    ScopedHolder(T inner, RetType(*deleter)(ParamType)) : inner_(inner), deleter_(reinterpret_cast<Deleter>(deleter)) {}
+private:
+    Deleter deleter_;
+};
+
+template <class Deleter>
+class DeleterStorage<Deleter, true> : private Deleter {
+public:
+    DeleterStorage() noexcept(std::is_nothrow_default_constructible_v<Deleter>) : Deleter{} {}
+    explicit DeleterStorage(Deleter deleter) noexcept(std::is_nothrow_move_constructible_v<Deleter>)
+        : Deleter(std::move(deleter)) {}
+
+    Deleter& GetDeleter() noexcept { return *this; }
+    const Deleter& GetDeleter() const noexcept { return *this; }
+};
+
+}  // namespace internal
+
+template <class T, class Deleter = void (*)(T)>
+class ScopedHolder : private internal::DeleterStorage<Deleter> {
+    using Storage = internal::DeleterStorage<Deleter>;
+    static_assert(std::is_invocable_v<Deleter&, T>, "ScopedHolder Deleter must be invocable with T");
+
+public:
+    ScopedHolder() noexcept(std::is_nothrow_default_constructible_v<Deleter>) : Storage(), inner_{} {}
+
+    template <class D = Deleter,
+              std::enable_if_t<std::is_default_constructible_v<D> && !std::is_pointer_v<D>, int> = 0>
+    explicit ScopedHolder(T inner) noexcept(std::is_nothrow_default_constructible_v<Deleter>)
+        : Storage(), inner_(inner) {}
+
+    ScopedHolder(T inner, Deleter deleter) noexcept(std::is_nothrow_move_constructible_v<Deleter>)
+        : Storage(std::move(deleter)), inner_(inner) {}
 
     // Allow move construct
-    ScopedHolder(ScopedHolder<T, Deleter>&& holder) noexcept : inner_(holder.inner_), deleter_(holder.deleter_) {
-        holder.inner_ = 0;
-        holder.deleter_ = nullptr;
+    ScopedHolder(ScopedHolder&& holder) noexcept(std::is_nothrow_move_constructible_v<Deleter>)
+        : Storage(std::move(holder.GetDeleter())), inner_(holder.inner_) {
+        holder.inner_ = T{};
+        if constexpr (std::is_pointer_v<Deleter>) {
+            holder.GetDeleter() = nullptr;
+        }
     }
 
     ~ScopedHolder() noexcept {
-        if (inner_) {
-            deleter_(inner_);
-            inner_ = 0;
-        }
+        Destroy();
     }
 
     [[nodiscard]]
@@ -59,10 +96,6 @@ public:
         return inner_;
     }
 
-    T* operator&() noexcept {
-        return std::addressof(inner_);
-    }
-
     [[nodiscard]]
     T* GetAddressOf() noexcept {
         return std::addressof(inner_);
@@ -70,53 +103,66 @@ public:
 
     [[nodiscard]]
     T* ReleaseAndGetAddressOf() noexcept {
-        if (inner_) {
-            deleter_(inner_);
-            inner_ = 0;
-        }
+        Destroy();
         return std::addressof(inner_);
     }
 
     [[nodiscard]]
     T Take() noexcept {
         T inner = inner_;
-        inner_ = 0;
+        inner_ = T{};
         return inner;
     }
 
-    void Reset() noexcept {
-        if (inner_) {
-            deleter_(inner_);
-            inner_ = 0;
+    void Reset(T new_inner = T{}) noexcept {
+        if (inner_ != new_inner) {
+            Destroy();
+            inner_ = new_inner;
         }
     }
 
     ScopedHolder& operator=(T new_inner) noexcept {
-        if (inner_) {
-            deleter_(inner_);
-        }
-        inner_ = new_inner;
+        Reset(new_inner);
         return *this;
     }
 
     // Allow move assign
-    ScopedHolder& operator=(ScopedHolder<T, Deleter>&& rhs) noexcept {
-        if (inner_) {
-            deleter_(inner_);
+    ScopedHolder& operator=(ScopedHolder&& rhs) noexcept(std::is_nothrow_move_assignable_v<Deleter>) {
+        if (this == &rhs) {
+            return *this;
         }
+        Destroy();
         inner_ = rhs.inner_;
-        deleter_ = rhs.deleter_;
-        rhs.inner_ = 0;
-        rhs.deleter_ = nullptr;
+        this->GetDeleter() = std::move(rhs.GetDeleter());
+        rhs.inner_ = T{};
+        if constexpr (std::is_pointer_v<Deleter>) {
+            rhs.GetDeleter() = nullptr;
+        }
         return *this;
     }
+
 public:
     // Disallow copy and assign
     ScopedHolder(const ScopedHolder&) = delete;
     ScopedHolder& operator=(const ScopedHolder&) = delete;
+
 private:
+    void Destroy() noexcept {
+        if (inner_) {
+            T inner = inner_;
+            inner_ = T{};
+            Deleter& deleter = this->GetDeleter();
+            if constexpr (std::is_constructible_v<bool, const Deleter&>) {
+                if (deleter) {
+                    deleter(inner);
+                }
+            } else {
+                deleter(inner);
+            }
+        }
+    }
+
     T inner_;
-    Deleter deleter_;
 };
 
 }  // namespace aribcaption

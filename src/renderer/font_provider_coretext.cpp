@@ -31,7 +31,6 @@
 #include "base/cfstr_helper.hpp"
 #include "base/language_code.hpp"
 #include "base/scoped_cfref.hpp"
-#include "base/scoped_holder.hpp"
 #include "base/unicode_helper.hpp"
 #include "base/utf_helper.hpp"
 #include "renderer/font_provider_coretext.hpp"

@@ -37,21 +37,33 @@
 
 namespace aribcaption {
 
+namespace {
+
+struct FTGlyphDeleter {
+    void operator()(FT_Glyph glyph) const noexcept { FT_Done_Glyph(glyph); }
+};
+
+struct FTStrokerDeleter {
+    void operator()(FT_Stroker stroker) const noexcept { FT_Stroker_Done(stroker); }
+};
+
+}  // namespace
+
 TextRendererFreetype::TextRendererFreetype(Context& context, FontProvider& font_provider) :
       log_(GetContextLogger(context)), font_provider_(font_provider) {}
 
 TextRendererFreetype::~TextRendererFreetype() = default;
 
 bool TextRendererFreetype::Initialize() {
-    FT_Library library;
+    FT_Library library = nullptr;
     FT_Error error = FT_Init_FreeType(&library);
     if (error) {
         log_->e("TextRendererFreetype: FT_Init_FreeType() failed");
-        library_ = nullptr;
+        library_.Reset();
         return false;
     }
 
-    library_ = ScopedHolder<FT_Library>(library, FT_Done_FreeType);
+    library_ = ScopedHolder<FT_Library, FTLibraryDeleter>(library);
     return true;
 }
 
@@ -119,8 +131,8 @@ static auto CalculateBaselineFromGlyphBounds(FT_Face face, FT_UInt glyph_index, 
         return std::nullopt;
     }
 
-    ScopedHolder<FT_Glyph> glyph(nullptr, FT_Done_Glyph);
-    if (FT_Get_Glyph(face->glyph, &glyph)) {
+    ScopedHolder<FT_Glyph, FTGlyphDeleter> glyph;
+    if (FT_Get_Glyph(face->glyph, glyph.ReleaseAndGetAddressOf())) {
         return std::nullopt;
     }
 
@@ -291,39 +303,42 @@ auto TextRendererFreetype::DrawChar(TextRenderContext& render_ctx, int target_x,
     }
 
     // Generate glyph bitmap for filling
-    ScopedHolder<FT_Glyph> glyph_image(nullptr, FT_Done_Glyph);
-    if (FT_Get_Glyph(face->glyph, &glyph_image)) {
+    ScopedHolder<FT_Glyph, FTGlyphDeleter> glyph_image;
+    if (FT_Get_Glyph(face->glyph, glyph_image.ReleaseAndGetAddressOf())) {
         log_->e("TextRendererFreetype: FT_Get_Glyph failed");
         return TextRenderStatus::kOtherError;
     }
 
-    if (FT_Glyph_To_Bitmap(&glyph_image, FT_RENDER_MODE_NORMAL, nullptr, true)) {
+    if (FT_Glyph_To_Bitmap(glyph_image.GetAddressOf(), FT_RENDER_MODE_NORMAL, nullptr, true)) {
         log_->e("TextRendererFreetype: FT_Glyph_To_Bitmap failed");
         return TextRenderStatus::kOtherError;
     }
 
-    ScopedHolder<FT_Glyph> border_glyph_image(nullptr, FT_Done_Glyph);
+    ScopedHolder<FT_Glyph, FTGlyphDeleter> border_glyph_image;
 
     // If we need stroke text (border)
     if (style & CharStyle::kCharStyleStroke && stroke_width > 0.0f) {
         // Generate glyph bitmap for stroke border
-        ScopedHolder<FT_Glyph> stroke_glyph(nullptr, FT_Done_Glyph);
-        if (FT_Get_Glyph(face->glyph, &stroke_glyph)) {
+        ScopedHolder<FT_Glyph, FTGlyphDeleter> stroke_glyph;
+        if (FT_Get_Glyph(face->glyph, stroke_glyph.ReleaseAndGetAddressOf())) {
             log_->e("TextRendererFreetype: FT_Get_Glyph failed");
             return TextRenderStatus::kOtherError;
         }
 
-        ScopedHolder<FT_Stroker> stroker(nullptr, FT_Stroker_Done);
-        FT_Stroker_New(library_, &stroker);
+        ScopedHolder<FT_Stroker, FTStrokerDeleter> stroker;
+        if (FT_Stroker_New(library_, stroker.ReleaseAndGetAddressOf())) {
+            log_->e("TextRendererFreetype: FT_Stroker_New failed");
+            return TextRenderStatus::kOtherError;
+        }
         FT_Stroker_Set(stroker,
                        static_cast<FT_Fixed>(stroke_width * 64),
                        FT_STROKER_LINECAP_ROUND,
                        FT_STROKER_LINEJOIN_ROUND,
                        0);
 
-        FT_Glyph_StrokeBorder(&stroke_glyph, stroker, false, true);
+        FT_Glyph_StrokeBorder(stroke_glyph.GetAddressOf(), stroker, false, true);
 
-        if (FT_Glyph_To_Bitmap(&stroke_glyph, FT_RENDER_MODE_NORMAL, nullptr, true)) {
+        if (FT_Glyph_To_Bitmap(stroke_glyph.GetAddressOf(), FT_RENDER_MODE_NORMAL, nullptr, true)) {
             log_->e("TextRendererFreetype: FT_Glyph_To_Bitmap failed");
             return TextRenderStatus::kOtherError;
         }
@@ -441,7 +456,7 @@ auto TextRendererFreetype::OpenFTFace(FontfaceInfo& info, FontSlot& out_slot) ->
         face_data = std::move(info.font_data);
     }
 
-    auto create_face = [&](FT_Long index, FT_Error& out_err) -> ScopedHolder<FT_Face> {
+    auto create_face = [&](FT_Long index, FT_Error& out_err) -> ScopedHolder<FT_Face, FTFaceDeleter> {
         FT_Face raw_face = nullptr;
         if (!use_memory_data) {
             out_err = FT_New_Face(library_, info.filename.c_str(), index, &raw_face);
@@ -455,7 +470,7 @@ auto TextRendererFreetype::OpenFTFace(FontfaceInfo& info, FontSlot& out_slot) ->
         if (out_err || !raw_face) {
             return {};
         }
-        return ScopedHolder<FT_Face>(raw_face, FT_Done_Face);
+        return ScopedHolder<FT_Face, FTFaceDeleter>(raw_face);
     };
 
     auto handle_create_failure = [&](FT_Error ft_err) -> OpenFaceError {
@@ -467,7 +482,7 @@ auto TextRendererFreetype::OpenFTFace(FontfaceInfo& info, FontSlot& out_slot) ->
     };
 
     FT_Error ft_err = 0;
-    ScopedHolder<FT_Face> face = create_face(info.face_index, ft_err);
+    ScopedHolder<FT_Face, FTFaceDeleter> face = create_face(info.face_index, ft_err);
     if (!face) {
         return handle_create_failure(ft_err);
     }
@@ -483,10 +498,10 @@ auto TextRendererFreetype::OpenFTFace(FontfaceInfo& info, FontSlot& out_slot) ->
         FT_Long num_faces = face->num_faces;
         face.Reset();
 
-        ScopedHolder<FT_Face> family_match;
+        ScopedHolder<FT_Face, FTFaceDeleter> family_match;
 
         for (FT_Long i = 0; i < num_faces; i++) {
-            ScopedHolder<FT_Face> candidate = create_face(i, ft_err);
+            ScopedHolder<FT_Face, FTFaceDeleter> candidate = create_face(i, ft_err);
             if (!candidate) {
                 return handle_create_failure(ft_err);
             }
@@ -518,7 +533,7 @@ auto TextRendererFreetype::OpenFTFace(FontfaceInfo& info, FontSlot& out_slot) ->
         // The scan above only sees default instances; switch to the provider's named instance
         if (info.named_instance > 0 && info.named_instance <= (face->style_flags >> 16)) {
             FT_Long instance_index = (face->face_index & 0xFFFF) | (static_cast<FT_Long>(info.named_instance) << 16);
-            ScopedHolder<FT_Face> instance = create_face(instance_index, ft_err);
+            ScopedHolder<FT_Face, FTFaceDeleter> instance = create_face(instance_index, ft_err);
             if (instance) {
                 face = std::move(instance);
             } else {

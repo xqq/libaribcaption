@@ -313,8 +313,6 @@ static uint32_t GetDWriteLocaleIndex(IDWriteLocalizedStrings* strs) {
 
 static std::string DWriteLocalizedStringsToUTF8(IDWriteLocalizedStrings* strs,
                                                 std::optional<uint32_t> opt_index = std::nullopt) {
-    std::string u8str;
-
     uint32_t index = 0;
     if (opt_index.has_value()) {
         index = opt_index.value();
@@ -325,16 +323,15 @@ static std::string DWriteLocalizedStringsToUTF8(IDWriteLocalizedStrings* strs,
     uint32_t len = 0;
 
     HRESULT hr = strs->GetStringLength(index, &len);
-    if (FAILED(hr)) return u8str;
+    if (FAILED(hr)) return {};
 
     std::wstring wstr;
     wstr.resize(len);
 
     hr = strs->GetString(index, wstr.data(), len + 1);
-    if (FAILED(hr)) return u8str;
+    if (FAILED(hr)) return {};
 
-    u8str = wchar::WideStringToUTF8(wstr);
-    return u8str;
+    return wchar::WideStringToUTF8(wstr);
 }
 
 auto FontProviderDirectWrite::GetFontFace(const std::string& font_name) -> Result<FontfaceInfo, FontProviderError> {

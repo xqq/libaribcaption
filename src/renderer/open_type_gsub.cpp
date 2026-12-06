@@ -21,54 +21,95 @@
 #include <optional>
 #include <vector>
 
-static uint16_t GetUint16(const std::vector<uint8_t>& data, size_t offset) {
-    return static_cast<uint16_t>((static_cast<uint16_t>(data.at(offset)) << 8) |
-                                 static_cast<uint16_t>(data.at(offset + 1)));
+static bool HasBytes(size_t size, size_t offset, size_t count) {
+    return offset <= size && count <= size - offset;
 }
 
-static uint32_t GetUint32(const std::vector<uint8_t>& data, size_t offset) {
-    return static_cast<uint32_t>(
-        (static_cast<uint32_t>(data.at(offset)) << 24) | (static_cast<uint32_t>(data.at(offset + 1)) << 16) |
-        (static_cast<uint32_t>(data.at(offset + 2)) << 8) | static_cast<uint32_t>(data.at(offset + 3)));
+static bool TryAddOffset(size_t base, size_t delta, size_t limit, size_t& out) {
+    if (base > limit || delta > limit - base) {
+        return false;
+    }
+    out = base + delta;
+    return true;
 }
 
-static size_t GetOffset16(const std::vector<uint8_t>& data, size_t offset) {
-    return static_cast<size_t>(GetUint16(data, offset));
+static bool ReadUint16(const std::vector<uint8_t>& data, size_t offset, uint16_t& out) {
+    if (!HasBytes(data.size(), offset, 2)) {
+        return false;
+    }
+    out = static_cast<uint16_t>((static_cast<uint16_t>(data[offset]) << 8) | static_cast<uint16_t>(data[offset + 1]));
+    return true;
 }
 
-static size_t GetOffset32(const std::vector<uint8_t>& data, size_t offset) {
-    return static_cast<size_t>(GetUint32(data, offset));
+static bool ReadInt16(const std::vector<uint8_t>& data, size_t offset, int16_t& out) {
+    uint16_t raw = 0;
+    if (!ReadUint16(data, offset, raw)) {
+        return false;
+    }
+    out = static_cast<int16_t>(raw);
+    return true;
 }
 
-static int16_t GetInt16(const std::vector<uint8_t>& data, size_t offset) {
-    return static_cast<int16_t>(GetUint16(data, offset));
+static bool ReadUint32(const std::vector<uint8_t>& data, size_t offset, uint32_t& out) {
+    if (!HasBytes(data.size(), offset, 4)) {
+        return false;
+    }
+    out = (static_cast<uint32_t>(data[offset]) << 24) | (static_cast<uint32_t>(data[offset + 1]) << 16) |
+          (static_cast<uint32_t>(data[offset + 2]) << 8) | static_cast<uint32_t>(data[offset + 3]);
+    return true;
 }
 
-static uint32_t GetTag(const std::vector<uint8_t>& data, size_t offset) {
-    return FourCC(data[offset], data[offset + 1], data[offset + 2], data[offset + 3]);
+static bool ReadOffset16(const std::vector<uint8_t>& data, size_t offset, size_t& out) {
+    uint16_t raw = 0;
+    if (!ReadUint16(data, offset, raw)) {
+        return false;
+    }
+    out = static_cast<size_t>(raw);
+    return true;
+}
+
+static bool ReadOffset32(const std::vector<uint8_t>& data, size_t offset, size_t& out) {
+    uint32_t raw = 0;
+    if (!ReadUint32(data, offset, raw)) {
+        return false;
+    }
+    out = static_cast<size_t>(raw);
+    return true;
+}
+
+static bool ReadTag(const std::vector<uint8_t>& data, size_t offset, uint32_t& out) {
+    if (!HasBytes(data.size(), offset, 4)) {
+        return false;
+    }
+    out = FourCC(data[offset], data[offset + 1], data[offset + 2], data[offset + 3]);
+    return true;
 }
 
 static auto ReadCoverageTable(const std::vector<uint8_t>& gsub, size_t offset) -> std::optional<std::vector<uint16_t>> {
-    if (gsub.size() < offset + 2) {
+    uint16_t coverage_format = 0;
+    if (!ReadUint16(gsub, offset, coverage_format)) {
         return std::nullopt;
     }
-    uint16_t coverage_format = GetUint16(gsub, offset);
     if (coverage_format == 1) {
         // Coverage Format 1:
         // uint16       coverageFormat
         // uint16       glyphCount
         // uint16       glyphArray[glyphCount]
-        if (gsub.size() < offset + 4) {
+        uint16_t glyph_count = 0;
+        if (!ReadUint16(gsub, offset + 2, glyph_count)) {
+            return std::nullopt;
+        }
+        size_t glyph_array_offset = offset + 4;
+        if (!HasBytes(gsub.size(), glyph_array_offset, static_cast<size_t>(glyph_count) * 2)) {
             return std::nullopt;
         }
         std::vector<uint16_t> coverage{};
-        size_t glyph_count = GetUint16(gsub, offset + 2);
-        size_t glyph_array_offset = offset + 4;
+        coverage.reserve(glyph_count);
         for (size_t coverage_index = 0; coverage_index < glyph_count; coverage_index++) {
-            if (gsub.size() < glyph_array_offset + coverage_index * 2 + 2) {
+            uint16_t glyph_id = 0;
+            if (!ReadUint16(gsub, glyph_array_offset + coverage_index * 2, glyph_id)) {
                 return std::nullopt;
             }
-            uint16_t glyph_id = GetUint16(gsub, glyph_array_offset + coverage_index * 2);
             coverage.push_back(glyph_id);
         }
         return coverage;
@@ -82,28 +123,38 @@ static auto ReadCoverageTable(const std::vector<uint8_t>& gsub, size_t offset) -
         // uint16       startGlyphID
         // uint16       endGlyphID
         // uint16       startCoverageIndex
-        if (gsub.size() < offset + 4) {
+        uint16_t range_count = 0;
+        if (!ReadUint16(gsub, offset + 2, range_count)) {
+            return std::nullopt;
+        }
+        size_t range_records_offset = offset + 4;
+        constexpr size_t kRangeRecordSize = 6;
+        if (!HasBytes(gsub.size(), range_records_offset, static_cast<size_t>(range_count) * kRangeRecordSize)) {
             return std::nullopt;
         }
         std::vector<uint16_t> coverage{};
-        size_t range_count = GetUint16(gsub, offset + 2);
-        size_t range_records_offset = offset + 4;
         uint32_t coverage_index = 0;
+        uint16_t prev_end_glyph_id = 0;
         for (size_t range_index = 0; range_index < range_count; range_index++) {
-            constexpr size_t kRangeRecordSize = 6;
-            if (gsub.size() < range_records_offset + range_index * kRangeRecordSize + kRangeRecordSize) {
+            size_t record_offset = range_records_offset + range_index * kRangeRecordSize;
+            uint16_t start_glyph_id = 0;
+            uint16_t end_glyph_id = 0;
+            uint16_t start_coverage_index = 0;
+            if (!ReadUint16(gsub, record_offset, start_glyph_id) ||
+                !ReadUint16(gsub, record_offset + 2, end_glyph_id) ||
+                !ReadUint16(gsub, record_offset + 4, start_coverage_index)) {
                 return std::nullopt;
             }
-            uint16_t start_glyph_id = GetUint16(gsub, range_records_offset + range_index * kRangeRecordSize);
-            uint16_t end_glyph_id = GetUint16(gsub, range_records_offset + range_index * kRangeRecordSize + 2);
-            uint16_t start_coverage_index = GetUint16(gsub, range_records_offset + range_index * kRangeRecordSize + 4);
             if (start_glyph_id > end_glyph_id || start_coverage_index != coverage_index) {
                 return std::nullopt;
             }
-            coverage_index += end_glyph_id - start_glyph_id;
-            coverage_index += 1;
-            for (uint16_t glyph_id = start_glyph_id; glyph_id <= end_glyph_id; glyph_id++) {
-                coverage.push_back(glyph_id);
+            if (range_index > 0 && start_glyph_id <= prev_end_glyph_id) {
+                return std::nullopt;
+            }
+            prev_end_glyph_id = end_glyph_id;
+            coverage_index += static_cast<uint32_t>(end_glyph_id) - static_cast<uint32_t>(start_glyph_id) + 1;
+            for (uint32_t glyph_id = start_glyph_id; glyph_id <= end_glyph_id; glyph_id++) {
+                coverage.push_back(static_cast<uint16_t>(glyph_id));
             }
         }
         return coverage;
@@ -116,11 +167,15 @@ static bool ReadScriptFeatureIndices(const std::vector<uint8_t>& gsub,
                                      uint32_t required_script_tag,
                                      uint32_t required_lang_sys_tag,
                                      std::vector<uint16_t>& feature_indices) {
-    if (gsub.size() < script_list_offset + 2) {
+    uint16_t script_count = 0;
+    if (!ReadUint16(gsub, script_list_offset, script_count)) {
         return false;
     }
-    size_t script_count = GetUint16(gsub, script_list_offset);
     size_t script_records_offset = script_list_offset + 2;
+    constexpr size_t kScriptRecordSize = 6;
+    if (!HasBytes(gsub.size(), script_records_offset, static_cast<size_t>(script_count) * kScriptRecordSize)) {
+        return false;
+    }
     // ScriptList table:
     // uint16           scriptCount
     // ScriptRecord     scriptRecords[scriptCount]
@@ -144,52 +199,74 @@ static bool ReadScriptFeatureIndices(const std::vector<uint8_t>& gsub,
     // uint16   featureIndexCount
     // uint16   featureIndices[featureIndexCount]
     for (size_t script_index = 0; script_index < script_count; script_index++) {
-        constexpr size_t kScriptRecordSize = 6;
         size_t script_record_offset = script_records_offset + script_index * kScriptRecordSize;
-        if (gsub.size() < script_record_offset + kScriptRecordSize) {
+        uint32_t script_tag = 0;
+        if (!ReadTag(gsub, script_record_offset, script_tag)) {
             return false;
         }
-        uint32_t script_tag = GetTag(gsub, script_record_offset);
         if (script_tag != required_script_tag) {
             continue;
         }
-        size_t script_offset = script_list_offset + GetOffset16(gsub, script_record_offset + 4);
-        if (gsub.size() < script_offset + 4) {
+        size_t script_rel_offset = 0;
+        if (!ReadOffset16(gsub, script_record_offset + 4, script_rel_offset)) {
             return false;
         }
-        size_t default_lang_sys_offset = script_offset + GetOffset16(gsub, script_offset);
-        size_t lang_sys_count = GetUint16(gsub, script_offset + 2);
-        size_t lang_sys_offset = default_lang_sys_offset;
+        size_t script_offset = 0;
+        if (!TryAddOffset(script_list_offset, script_rel_offset, gsub.size(), script_offset)) {
+            return false;
+        }
+        size_t default_lang_sys_rel_offset = 0;
+        uint16_t lang_sys_count = 0;
+        if (!ReadOffset16(gsub, script_offset, default_lang_sys_rel_offset) ||
+            !ReadUint16(gsub, script_offset + 2, lang_sys_count)) {
+            return false;
+        }
         size_t lang_sys_records_offset = script_offset + 4;
+        constexpr size_t kLangSysRecordSize = 6;
+        if (!HasBytes(gsub.size(), lang_sys_records_offset, static_cast<size_t>(lang_sys_count) * kLangSysRecordSize)) {
+            return false;
+        }
+        size_t selected_lang_sys_rel_offset = default_lang_sys_rel_offset;
         for (size_t lang_sys_index = 0; lang_sys_index < lang_sys_count; lang_sys_index++) {
-            constexpr size_t kLangSysRecordSize = 6;
             size_t lang_sys_record_offset = lang_sys_records_offset + lang_sys_index * kLangSysRecordSize;
-            if (gsub.size() < lang_sys_record_offset + kLangSysRecordSize) {
+            uint32_t lang_sys_tag = 0;
+            if (!ReadTag(gsub, lang_sys_record_offset, lang_sys_tag)) {
                 return false;
             }
-            uint32_t lang_sys_tag = GetTag(gsub, lang_sys_record_offset);
             if (lang_sys_tag == required_lang_sys_tag) {
-                lang_sys_offset = script_offset + GetUint16(gsub, lang_sys_record_offset + 4);
+                if (!ReadOffset16(gsub, lang_sys_record_offset + 4, selected_lang_sys_rel_offset)) {
+                    return false;
+                }
                 break;
             }
         }
-        if (lang_sys_offset == script_offset) {
+        if (selected_lang_sys_rel_offset == 0) {
             continue;
         }
-        if (gsub.size() < lang_sys_offset + 6) {
+        size_t lang_sys_offset = 0;
+        if (!TryAddOffset(script_offset, selected_lang_sys_rel_offset, gsub.size(), lang_sys_offset) ||
+            !HasBytes(gsub.size(), lang_sys_offset, 6)) {
             return false;
         }
-        uint16_t required_feature_index = GetUint16(gsub, lang_sys_offset + 2);
+        uint16_t required_feature_index = 0;
+        uint16_t feature_index_count = 0;
+        if (!ReadUint16(gsub, lang_sys_offset + 2, required_feature_index) ||
+            !ReadUint16(gsub, lang_sys_offset + 4, feature_index_count)) {
+            return false;
+        }
+        size_t feature_indices_offset = lang_sys_offset + 6;
+        if (!HasBytes(gsub.size(), feature_indices_offset, static_cast<size_t>(feature_index_count) * 2)) {
+            return false;
+        }
+        feature_indices.reserve(static_cast<size_t>(feature_index_count) + (required_feature_index != 0xffff ? 1 : 0));
         if (required_feature_index != 0xffff) {
             feature_indices.push_back(required_feature_index);
         }
-        uint16_t feature_index_count = GetUint16(gsub, lang_sys_offset + 4);
-        size_t feature_indices_offset = lang_sys_offset + 6;
         for (size_t i = 0; i < feature_index_count; i++) {
-            if (gsub.size() < feature_indices_offset + i * 2 + 2) {
+            uint16_t feature_index = 0;
+            if (!ReadUint16(gsub, feature_indices_offset + i * 2, feature_index)) {
                 return false;
             }
-            uint16_t feature_index = GetUint16(gsub, feature_indices_offset + i * 2);
             feature_indices.push_back(feature_index);
         }
         break;
@@ -209,11 +286,21 @@ static bool ParseSingleSubstitutions(const std::vector<uint8_t>& gsub,
     // Offset16         scriptListOffset
     // Offset16         featureListOffset
     // Offset16         lookupListOffset
-    // Offset16         featureVariationsOffset if majorVersion = 1 and minorVersion = 1
-    if (gsub_size < 10) {
+    // Offset32         featureVariationsOffset if majorVersion = 1 and minorVersion = 1
+    if (!HasBytes(gsub_size, 0, 10)) {
         return false;
     }
-    size_t script_list_offset = GetOffset16(gsub, 4);
+    uint16_t major_version = 0;
+    size_t script_list_offset = 0;
+    size_t feature_list_offset = 0;
+    size_t lookup_list_offset = 0;
+    if (!ReadUint16(gsub, 0, major_version) || major_version != 1 || !ReadOffset16(gsub, 4, script_list_offset) ||
+        !ReadOffset16(gsub, 6, feature_list_offset) || !ReadOffset16(gsub, 8, lookup_list_offset)) {
+        return false;
+    }
+    if (script_list_offset == 0 || feature_list_offset == 0 || lookup_list_offset == 0) {
+        return false;
+    }
     std::vector<uint16_t> feature_indices;
     if (!ReadScriptFeatureIndices(gsub, script_list_offset, script_tag, lang_sys_tag, feature_indices)) {
         return false;
@@ -229,54 +316,77 @@ static bool ParseSingleSubstitutions(const std::vector<uint8_t>& gsub,
     // LookupList table:
     // uint16           lookupCount
     // Offset16         lookupOffsets[lookupCount]
-    size_t feature_list_offset = GetOffset16(gsub, 6);
-    size_t lookup_list_offset = GetOffset16(gsub, 8);
-    if (gsub_size < lookup_list_offset + 2) {
+    uint16_t lookup_count = 0;
+    if (!ReadUint16(gsub, lookup_list_offset, lookup_count)) {
         return false;
     }
-    uint16_t lookup_count = GetUint16(gsub, lookup_list_offset);
     size_t lookup_offsets_offset = lookup_list_offset + 2;
-    if (gsub_size < feature_list_offset + 2) {
+    if (!HasBytes(gsub_size, lookup_offsets_offset, static_cast<size_t>(lookup_count) * 2)) {
         return false;
     }
-    uint16_t feature_count = GetUint16(gsub, feature_list_offset);
+    uint16_t feature_count = 0;
+    if (!ReadUint16(gsub, feature_list_offset, feature_count)) {
+        return false;
+    }
     size_t feature_records_offset = feature_list_offset + 2;
+    constexpr size_t kFeatureRecordSize = 6;
+    if (!HasBytes(gsub_size, feature_records_offset, static_cast<size_t>(feature_count) * kFeatureRecordSize)) {
+        return false;
+    }
     for (auto feature_index : feature_indices) {
-        constexpr size_t kFeatureRecordSize = 6;
-        size_t feature_record_offset = feature_records_offset + feature_index * kFeatureRecordSize;
-        if (feature_index >= feature_count || gsub_size < feature_record_offset + kFeatureRecordSize) {
+        if (feature_index >= feature_count) {
             return false;
         }
-        uint32_t feature_tag = GetTag(gsub, feature_record_offset);
+        size_t feature_record_offset = feature_records_offset + static_cast<size_t>(feature_index) * kFeatureRecordSize;
+        uint32_t feature_tag = 0;
+        if (!ReadTag(gsub, feature_record_offset, feature_tag)) {
+            return false;
+        }
         if (feature_tag != required_feature_tag) {
             continue;
         }
-        size_t feature_offset = feature_list_offset + GetOffset16(gsub, feature_record_offset + 4);
+        size_t feature_rel_offset = 0;
+        if (!ReadOffset16(gsub, feature_record_offset + 4, feature_rel_offset)) {
+            return false;
+        }
+        size_t feature_offset = 0;
+        if (!TryAddOffset(feature_list_offset, feature_rel_offset, gsub_size, feature_offset)) {
+            return false;
+        }
         // Feature table:
         // Offset16     featureParamsOffset
         // uint16       lookupIndexCount
         // uint16       lookupListIndices[lookupIndexCount]
-        if (gsub_size < feature_offset + 4) {
+        size_t feature_params_offset = 0;
+        uint16_t lookup_index_count = 0;
+        if (!ReadOffset16(gsub, feature_offset, feature_params_offset) ||
+            !ReadUint16(gsub, feature_offset + 2, lookup_index_count)) {
             return false;
         }
-        size_t feature_params_offset = GetOffset16(gsub, feature_offset);
         if (feature_params_offset != 0) {
             // FeatureParams tables are defined only for 'cv01'-'cv99', 'size', and 'ss01'-'ss20'.
             return false;
         }
-        uint16_t lookup_index_count = GetUint16(gsub, feature_offset + 2);
         size_t lookup_list_indices_offset = feature_offset + 4;
+        if (!HasBytes(gsub_size, lookup_list_indices_offset, static_cast<size_t>(lookup_index_count) * 2)) {
+            return false;
+        }
         for (size_t lookup_index = 0; lookup_index < lookup_index_count; lookup_index++) {
-            if (gsub_size < lookup_list_indices_offset + lookup_index * 2 + 2) {
+            uint16_t lookup_list_index = 0;
+            if (!ReadUint16(gsub, lookup_list_indices_offset + lookup_index * 2, lookup_list_index)) {
                 return false;
             }
-            size_t lookup_list_index = GetUint16(gsub, lookup_list_indices_offset + lookup_index * 2);
-            if (lookup_list_index >= feature_count || gsub_size < lookup_offsets_offset + lookup_list_index * 2 + 2) {
+            if (lookup_list_index >= lookup_count) {
                 return false;
             }
-            size_t lookup_offset =
-                lookup_list_offset + GetOffset16(gsub, lookup_offsets_offset + lookup_list_index * 2);
-            if (gsub_size < lookup_offset + 6) {
+            size_t lookup_rel_offset = 0;
+            if (!ReadOffset16(gsub, lookup_offsets_offset + static_cast<size_t>(lookup_list_index) * 2,
+                              lookup_rel_offset)) {
+                return false;
+            }
+            size_t lookup_offset = 0;
+            if (!TryAddOffset(lookup_list_offset, lookup_rel_offset, gsub_size, lookup_offset) ||
+                !HasBytes(gsub_size, lookup_offset, 6)) {
                 return false;
             }
             // Lookup table:
@@ -285,21 +395,30 @@ static bool ParseSingleSubstitutions(const std::vector<uint8_t>& gsub,
             // uint16           subTableCount
             // Offset16         subtableOffsets[subTableCount]
             // uint16           markFilteringSet if lookupFlag & USE_MARK_FILTERING_SET
-            uint16_t lookup_type = GetUint16(gsub, lookup_offset);
-            uint16_t lookup_flag = GetUint16(gsub, lookup_offset + 2);
-            size_t subtable_count = GetUint16(gsub, lookup_offset + 4);
+            uint16_t lookup_type = 0;
+            uint16_t subtable_count = 0;
+            if (!ReadUint16(gsub, lookup_offset, lookup_type) || !ReadUint16(gsub, lookup_offset + 4, subtable_count)) {
+                return false;
+            }
             bool is_extension = lookup_type == 7;
             size_t subtable_offsets_offset = lookup_offset + 6;
+            if (!HasBytes(gsub_size, subtable_offsets_offset, static_cast<size_t>(subtable_count) * 2)) {
+                return false;
+            }
             for (size_t subtable_index = 0; subtable_index < subtable_count; subtable_index++) {
-                if (gsub_size < subtable_offsets_offset + subtable_index * 2 + 2) {
+                size_t subtable_rel_offset = 0;
+                if (!ReadOffset16(gsub, subtable_offsets_offset + subtable_index * 2, subtable_rel_offset)) {
                     return false;
                 }
-                size_t subtable_offset =
-                    lookup_offset + GetOffset16(gsub, subtable_offsets_offset + subtable_index * 2);
-                if (gsub_size < subtable_offset + 2) {
+                size_t subtable_offset = 0;
+                if (!TryAddOffset(lookup_offset, subtable_rel_offset, gsub_size, subtable_offset)) {
                     return false;
                 }
-                uint16_t subst_format = GetUint16(gsub, subtable_offset);
+                uint16_t subst_format = 0;
+                if (!ReadUint16(gsub, subtable_offset, subst_format)) {
+                    return false;
+                }
+                uint16_t effective_lookup_type = lookup_type;
                 if (is_extension) {
                     // Extension Substitution Subtable Format 1:
                     // uint16       substFormat
@@ -308,24 +427,34 @@ static bool ParseSingleSubstitutions(const std::vector<uint8_t>& gsub,
                     if (subst_format != 1) {
                         continue;
                     }
-                    if (gsub_size < subtable_offset + 8) {
+                    if (!HasBytes(gsub_size, subtable_offset, 8)) {
                         return false;
                     }
-                    uint16_t extension_lookup_type = GetUint16(gsub, subtable_offset + 2);
-                    size_t extension_offset = GetOffset32(gsub, subtable_offset + 4);
-                    lookup_type = extension_lookup_type;
-                    subtable_offset += extension_offset;
-                    if (gsub_size < subtable_offset + 2) {
+                    uint16_t extension_lookup_type = 0;
+                    size_t extension_offset = 0;
+                    if (!ReadUint16(gsub, subtable_offset + 2, extension_lookup_type) ||
+                        !ReadOffset32(gsub, subtable_offset + 4, extension_offset)) {
                         return false;
                     }
-                    subst_format = GetUint16(gsub, subtable_offset);
+                    effective_lookup_type = extension_lookup_type;
+                    if (!TryAddOffset(subtable_offset, extension_offset, gsub_size, subtable_offset) ||
+                        !ReadUint16(gsub, subtable_offset, subst_format)) {
+                        return false;
+                    }
                 }
-                if (lookup_type == 1) {
+                if (effective_lookup_type == 1) {
                     // LookupType 1: Single Substitution Subtable
-                    if (gsub_size < subtable_offset + 4) {
+                    if (!HasBytes(gsub_size, subtable_offset, 4)) {
                         return false;
                     }
-                    size_t coverage_offset = subtable_offset + GetOffset16(gsub, subtable_offset + 2);
+                    size_t coverage_rel_offset = 0;
+                    if (!ReadOffset16(gsub, subtable_offset + 2, coverage_rel_offset)) {
+                        return false;
+                    }
+                    size_t coverage_offset = 0;
+                    if (!TryAddOffset(subtable_offset, coverage_rel_offset, gsub_size, coverage_offset)) {
+                        return false;
+                    }
                     auto coverage = ReadCoverageTable(gsub, coverage_offset);
                     if (!coverage) {
                         return false;
@@ -335,10 +464,10 @@ static bool ParseSingleSubstitutions(const std::vector<uint8_t>& gsub,
                         // uint16   substFormat
                         // Offset16 coverageOffset
                         // int16    deltaGlyphID
-                        if (gsub_size < subtable_offset + 6) {
+                        int16_t delta_glyph_id = 0;
+                        if (!ReadInt16(gsub, subtable_offset + 4, delta_glyph_id)) {
                             return false;
                         }
-                        int16_t delta_glyph_id = GetInt16(gsub, subtable_offset + 4);
                         for (auto&& glyph_id : coverage.value()) {
                             subst_map[static_cast<uint32_t>(glyph_id)] =
                                 static_cast<uint32_t>(static_cast<uint16_t>(glyph_id + delta_glyph_id));
@@ -349,18 +478,19 @@ static bool ParseSingleSubstitutions(const std::vector<uint8_t>& gsub,
                         // Offset16 coverageOffset
                         // uint16   glyphCount
                         // uint16   substituteGlyphIDs[glyphCount]
-                        uint16_t glyph_count = GetUint16(gsub, subtable_offset + 4);
-                        if (gsub_size < subtable_offset + 6) {
+                        uint16_t glyph_count = 0;
+                        if (!ReadUint16(gsub, subtable_offset + 4, glyph_count)) {
                             return false;
                         }
                         size_t substitute_glyph_ids_offset = subtable_offset + 6;
+                        if (!HasBytes(gsub_size, substitute_glyph_ids_offset, static_cast<size_t>(glyph_count) * 2) ||
+                            glyph_count > coverage->size()) {
+                            return false;
+                        }
                         for (size_t coverage_index = 0; coverage_index < glyph_count; coverage_index++) {
-                            if (gsub_size < substitute_glyph_ids_offset + coverage_index * 2 + 2) {
-                                return false;
-                            }
-                            uint16_t substitute_glyph_id =
-                                GetUint16(gsub, substitute_glyph_ids_offset + coverage_index * 2);
-                            if (coverage->size() <= coverage_index) {
+                            uint16_t substitute_glyph_id = 0;
+                            if (!ReadUint16(gsub, substitute_glyph_ids_offset + coverage_index * 2,
+                                            substitute_glyph_id)) {
                                 return false;
                             }
                             subst_map[static_cast<uint32_t>(coverage.value()[coverage_index])] =

@@ -16,7 +16,9 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
+#include <cstddef>
 #include <cstdint>
+#include <algorithm>
 #include "renderer/alphablend.hpp"
 #include "renderer/bitmap.hpp"
 #include "renderer/canvas.hpp"
@@ -27,7 +29,19 @@ namespace aribcaption {
 bool DRCSRenderer::DrawDRCS(const DRCS& drcs, CharStyle style, ColorRGBA color, ColorRGBA stroke_color,
                             int stroke_width, int target_width, int target_height,
                             Bitmap& target_bmp, int target_x, int target_y) {
-    if (drcs.width == 0 || drcs.height == 0 || drcs.pixels.empty()) {
+    if (drcs.width <= 0 || drcs.height <= 0 || target_width <= 0 || target_height <= 0 ||
+        drcs.depth < 2 || drcs.depth_bits < 1 || drcs.depth_bits > 8 ||
+        drcs.depth > (1 << drcs.depth_bits)) {
+        return false;
+    }
+
+    uint64_t pixel_count = static_cast<uint64_t>(drcs.width) * static_cast<uint64_t>(drcs.height);
+    uint64_t depth_bits = static_cast<uint64_t>(drcs.depth_bits);
+    if (pixel_count > (UINT64_MAX - 7) / depth_bits) {
+        return false;
+    }
+    uint64_t required_bytes = (pixel_count * depth_bits + 7) / 8;
+    if (static_cast<uint64_t>(drcs.pixels.size()) < required_bytes) {
         return false;
     }
 
@@ -53,21 +67,36 @@ bool DRCSRenderer::DrawDRCS(const DRCS& drcs, CharStyle style, ColorRGBA color, 
 Bitmap DRCSRenderer::DRCSToColoredBitmap(const DRCS& drcs, int target_width, int target_height, ColorRGBA color) {
     Bitmap bitmap(target_width, target_height, PixelFormat::kRGBA8888);
 
-    float x_fraction = static_cast<float>(drcs.width) / static_cast<float>(target_width);
-    float y_fraction = static_cast<float>(drcs.height) / static_cast<float>(target_height);
+    const float x_fraction = static_cast<float>(drcs.width) / static_cast<float>(target_width);
+    const float y_fraction = static_cast<float>(drcs.height) / static_cast<float>(target_height);
+    const unsigned int depth_bits = static_cast<unsigned int>(drcs.depth_bits);
+    const uint32_t value_mask = (1u << depth_bits) - 1u;
+    const uint32_t max_value = static_cast<uint32_t>(drcs.depth - 1);
 
     for (int y = 0; y < target_height; y++) {
         ColorRGBA* dest = bitmap.GetPixelAt(0, y);
-        int drcs_y = static_cast<int>(y_fraction * static_cast<float>(y));
+        int drcs_y = std::min(static_cast<int>(y_fraction * static_cast<float>(y)), drcs.height - 1);
+        uint64_t row_offset = static_cast<uint64_t>(drcs_y) * static_cast<uint64_t>(drcs.width);
+
         for (int x = 0; x < target_width; x++) {
-            int drcs_x = static_cast<int>(x_fraction * static_cast<float>(x));
+            int drcs_x = std::min(static_cast<int>(x_fraction * static_cast<float>(x)), drcs.width - 1);
 
-            intptr_t index = (drcs_y * drcs.width + drcs_x) * drcs.depth_bits / 8;
-            intptr_t bit_offset = (drcs_y * drcs.width + drcs_x) * drcs.depth_bits % 8;
-            uint8_t byte = drcs.pixels[index];
+            uint64_t bit_pos = (row_offset + static_cast<uint64_t>(drcs_x)) * depth_bits;
+            size_t byte_index = static_cast<size_t>(bit_pos >> 3);
+            unsigned int bit_offset = static_cast<unsigned int>(bit_pos & 7u);
 
-            uint8_t value = (byte >> (8 - (bit_offset + drcs.depth_bits))) & (drcs.depth - 1);
-            uint8_t grey = alphablend::Clamp255((uint32_t)255 * value / (drcs.depth - 1));
+            uint32_t value = 0;
+            if (bit_offset + depth_bits <= 8u) {
+                unsigned int shift = 8u - (bit_offset + depth_bits);
+                value = (static_cast<uint32_t>(drcs.pixels[byte_index]) >> shift) & value_mask;
+            } else {
+                uint32_t two_bytes = (static_cast<uint32_t>(drcs.pixels[byte_index]) << 8) |
+                                     static_cast<uint32_t>(drcs.pixels[byte_index + 1]);
+                unsigned int shift = 16u - (bit_offset + depth_bits);
+                value = (two_bytes >> shift) & value_mask;
+            }
+
+            uint8_t grey = alphablend::Clamp255(255u * value / max_value);
 
             if (grey) {
                 uint8_t alpha = (alphablend::WeightOf(grey) * color.a) >> 8;

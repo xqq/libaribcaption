@@ -425,35 +425,39 @@ auto FontProviderAndroid::GetFallbackFontFace(uint32_t ucs4, std::string_view ba
         return Err(FontProviderError::kCodePointNotFound);
     }
 
+    struct MatchedFont {
+        const FontFamily* family = nullptr;
+        const FontFile* font_file = nullptr;
+
+        explicit operator bool() const noexcept {
+            return font_file != nullptr;
+        }
+    };
+
     std::optional<FontProviderError> error;
 
-    auto try_family = [&](FontFamily& family) -> std::optional<FontfaceInfo> {
+    auto try_family = [&](FontFamily& family) -> MatchedFont {
         FontFile* font_file = FindRegularFont(family);
         if (!font_file) {
-            return std::nullopt;
+            return {};
         }
         std::string full_path = base_font_path_ + font_file->filename;
         auto has_codepoint = FontHasCodePoint(full_path, font_file->collection_index, ucs4);
         if (has_codepoint.is_err()) {
             error = has_codepoint.error();
-            return std::nullopt;
+            return {};
         }
         if (!has_codepoint.value()) {
-            return std::nullopt;
+            return {};
         }
-        FontfaceInfo info;
-        info.family_name = !family.names.empty() ? family.names[0] : family.fallback_for;
-        info.postscript_name = font_file->postscript_name;
-        info.filename = std::move(full_path);
-        info.face_index = font_file->collection_index;
-        info.provider_type = FontProviderType::kAndroid;
-        return info;
+        return {&family, font_file};
     };
 
     std::string_view lang = ISO6392ToISO6391LanguageString(iso6392_language_code_);
     std::string_view target_fallback_for = base_family_name.empty() ? std::string_view("sans-serif") : base_family_name;
 
-    auto scan = [&](bool require_language, std::string_view fallback_for) -> std::optional<FontfaceInfo> {
+    auto scan = [&](bool require_language, std::string_view fallback_for) -> MatchedFont {
+        MatchedFont matched;
         for (auto& family : font_families_) {
             if (!family.is_fallback || family.fallback_for != fallback_for) {
                 continue;
@@ -461,63 +465,73 @@ auto FontProviderAndroid::GetFallbackFontFace(uint32_t ucs4, std::string_view ba
             if (require_language && !FamilyMatchesLanguage(family, lang)) {
                 continue;
             }
-            if (auto info = try_family(family)) {
-                return info;
-            }
-            if (error) {
-                return std::nullopt;
+            matched = try_family(family);
+            if (matched || error) {
+                break;
             }
         }
-        return std::nullopt;
+        return matched;
     };
+
+    MatchedFont matched;
 
     // 1. Language-matching fallback families: the exact style of base_family_name first, then sans-serif.
     // 2. Same for fallback families of any language.
     // Language outranks style, e.g. a Japanese sans-serif fallback beats a serif fallback for another language.
     for (bool require_language : {true, false}) {
-        if (auto info = scan(require_language, target_fallback_for)) {
-            return Ok(std::move(*info));
-        }
-        if (error) {
-            return Err(*error);
+        matched = scan(require_language, target_fallback_for);
+        if (matched || error) {
+            break;
         }
         if (target_fallback_for != "sans-serif") {
-            if (auto info = scan(require_language, "sans-serif")) {
-                return Ok(std::move(*info));
-            }
-            if (error) {
-                return Err(*error);
+            matched = scan(require_language, "sans-serif");
+            if (matched || error) {
+                break;
             }
         }
     }
 
     // 3. Remaining fallback families of any style
-    for (auto& family : font_families_) {
-        if (!family.is_fallback) {
-            continue;
-        }
-        if (auto info = try_family(family)) {
-            return Ok(std::move(*info));
-        }
-        if (error) {
-            return Err(*error);
+    if (!matched && !error) {
+        for (auto& family : font_families_) {
+            if (!family.is_fallback) {
+                continue;
+            }
+            matched = try_family(family);
+            if (matched || error) {
+                break;
+            }
         }
     }
 
     // 4. Named families (e.g. sans-serif / Roboto when main font was a CJK fallback)
-    for (auto& family : font_families_) {
-        if (family.is_fallback) {
-            continue;
-        }
-        if (auto info = try_family(family)) {
-            return Ok(std::move(*info));
-        }
-        if (error) {
-            return Err(*error);
+    if (!matched && !error) {
+        for (auto& family : font_families_) {
+            if (family.is_fallback) {
+                continue;
+            }
+            matched = try_family(family);
+            if (matched || error) {
+                break;
+            }
         }
     }
 
-    return Err(FontProviderError::kCodePointNotFound);
+    if (error) {
+        return Err(*error);
+    }
+    if (!matched) {
+        return Err(FontProviderError::kCodePointNotFound);
+    }
+
+    FontfaceInfo info;
+    info.family_name = !matched.family->names.empty() ? matched.family->names[0] : matched.family->fallback_for;
+    info.postscript_name = matched.font_file->postscript_name;
+    info.filename = base_font_path_ + matched.font_file->filename;
+    info.face_index = matched.font_file->collection_index;
+    info.provider_type = FontProviderType::kAndroid;
+
+    return Ok(std::move(info));
 }
 
 FontFamily* FontProviderAndroid::FindFamilyByName(std::string_view search_name) {

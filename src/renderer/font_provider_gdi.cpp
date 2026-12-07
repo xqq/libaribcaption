@@ -141,7 +141,7 @@ auto FontProviderGDI::GetFontFace(const std::string& font_name)
     info.family_name = wchar::WideStringToUTF8(lf.lfFaceName);
     info.provider_type = FontProviderType::kGDI;
 
-    ScopedHolder<HFONT> hfont(CreateFontIndirectW(&lf), [](HFONT obj) { DeleteObject(obj); });
+    ScopedHolder hfont(CreateFontIndirectW(&lf), [](HFONT obj) { DeleteObject(obj); });
     if (!hfont) {
         log_->e("FontProviderGDI: CreateFontIndirectW() failed");
         return Err(FontProviderError::kOtherError);

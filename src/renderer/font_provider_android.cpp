@@ -204,7 +204,7 @@ std::optional<std::vector<CodePointRange>> LoadSFNTUnicodeRanges(const std::stri
 
     FILE* raw_fp = std::fopen(full_path.c_str(), "rb");
     int open_errno = errno;
-    ScopedHolder<FILE*> fp(raw_fp, [](FILE* f) { std::fclose(f); });
+    ScopedHolder fp(raw_fp, [](FILE* f) { std::fclose(f); });
     if (!fp) {
         if (open_errno == ENOENT || open_errno == ENOTDIR || open_errno == EACCES) {
             return ranges;

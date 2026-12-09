@@ -103,7 +103,7 @@ void TextRendererFreetype::SetReplaceMSZHalfWidthGlyph(bool replace) {
     replace_msz_halfwidth_glyph_ = replace;
 }
 
-auto TextRendererFreetype::BeginDraw(Bitmap& target_bmp) -> TextRenderContext {
+auto TextRendererFreetype::BeginDraw(Bitmap& target_bmp) -> std::optional<TextRenderContext> {
     return TextRenderContext(target_bmp);
 }
 

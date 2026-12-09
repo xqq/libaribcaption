@@ -81,7 +81,11 @@ int main(int argc, const char* argv[]) {
     printf("bitmap size: width %d, height %d\n", bitmap.width(), bitmap.height());
 
     Canvas canvas(bitmap);
-    TextRenderContext text_render_ctx = text_renderer.BeginDraw(bitmap);
+    std::optional<TextRenderContext> text_render_ctx = text_renderer.BeginDraw(bitmap);
+    if (!text_render_ctx) {
+        fprintf(stderr, "text_renderer.BeginDraw() failed\n");
+        return -1;
+    }
     canvas.ClearColor(ColorRGBA(0, 0, 0, 60));
 
     for (size_t i = 0; i < chars.size(); i++) {
@@ -95,7 +99,7 @@ int main(int argc, const char* argv[]) {
         if (i == 2 || i == 3 || i == 5)
             style = static_cast<CharStyle>(style | CharStyle::kCharStyleUnderline);
 
-        auto status = text_renderer.DrawChar(text_render_ctx,
+        auto status = text_renderer.DrawChar(*text_render_ctx,
                                              x,
                                              y,
                                              ch,
@@ -123,7 +127,7 @@ int main(int argc, const char* argv[]) {
         }
     }
 
-    text_renderer.EndDraw(text_render_ctx);
+    text_renderer.EndDraw(*text_render_ctx);
 
     if (!png_writer_write_bitmap("test_fontconfig_freetype_output.png", bitmap)) {
         fprintf(stderr, "write_png_file() failed\n");
@@ -132,7 +136,11 @@ int main(int argc, const char* argv[]) {
 
     Bitmap bmp(char_width * scale_factor, char_height * scale_factor, PixelFormat::kRGBA8888);
     text_render_ctx = text_renderer.BeginDraw(bmp);
-    text_renderer.DrawChar(text_render_ctx,
+    if (!text_render_ctx) {
+        fprintf(stderr, "text_renderer.BeginDraw() failed\n");
+        return -1;
+    }
+    text_renderer.DrawChar(*text_render_ctx,
                            0,
                            0,
                            U'獣',
@@ -145,7 +153,7 @@ int main(int argc, const char* argv[]) {
                            (float)char_width / (float)char_height,
                            std::nullopt,
                            TextRenderFallbackPolicy::kAutoFallback);
-    text_renderer.EndDraw(text_render_ctx);
+    text_renderer.EndDraw(*text_render_ctx);
 
     if (!png_writer_write_bitmap("7363.png", bmp)) {
         fprintf(stderr, "write_png_file() failed\n");

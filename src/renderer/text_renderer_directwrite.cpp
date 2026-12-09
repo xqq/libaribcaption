@@ -383,7 +383,7 @@ public:
     ComPtr<ID2D1RenderTarget> d2d_render_target;
 };
 
-auto TextRendererDirectWrite::BeginDraw(Bitmap& target_bmp) -> TextRenderContext {
+auto TextRendererDirectWrite::BeginDraw(Bitmap& target_bmp) -> std::optional<TextRenderContext> {
     auto priv = std::make_unique<TextRenderContextPrivateDirectWrite>();
     // Create WIC bitmap
     HRESULT hr = wic_factory_->CreateBitmap(static_cast<UINT>(target_bmp.width()),
@@ -393,14 +393,14 @@ auto TextRendererDirectWrite::BeginDraw(Bitmap& target_bmp) -> TextRenderContext
                                             &priv->wic_bitmap);
     if (FAILED(hr)) {
         log_->e("TextRendererDirectWrite: Allocate IWICBitmap failed");
-        return TextRenderContext(target_bmp);
+        return std::nullopt;
     }
 
     // Create WIC-target Direct2D render target
     priv->d2d_render_target = CreateWICRenderTarget(priv->wic_bitmap.Get());
     if (!priv->d2d_render_target) {
         log_->e("TextRendererDirectWrite: Create WIC ID2D1RenderTarget failed");
-        return TextRenderContext(target_bmp);
+        return std::nullopt;
     }
 
     priv->d2d_render_target->BeginDraw();
@@ -413,18 +413,25 @@ auto TextRendererDirectWrite::BeginDraw(Bitmap& target_bmp) -> TextRenderContext
 
 void TextRendererDirectWrite::EndDraw(TextRenderContext& context) {
     auto priv = static_cast<TextRenderContextPrivateDirectWrite*>(context.GetPrivate());
-
-    HRESULT hr = priv->d2d_render_target->EndDraw();
-    if (FAILED(hr)) {
-        log_->e("TextRendererDirectWrite: ID2D1RenderTarget::EndDraw() returned error");
+    if (!priv) {
+        return;
     }
-    priv->d2d_render_target.Reset();
 
-    bool result = BlendWICBitmapToBitmap(priv->wic_bitmap.Get(), context.GetBitmap(), 0, 0);
-    if (!result) {
-        log_->e("TextRendererDirectWrite: BlendWICBitmapToBitmap() failed");
+    if (priv->d2d_render_target) {
+        HRESULT hr = priv->d2d_render_target->EndDraw();
+        if (FAILED(hr)) {
+            log_->e("TextRendererDirectWrite: ID2D1RenderTarget::EndDraw() returned error");
+        }
+        priv->d2d_render_target.Reset();
     }
-    priv->wic_bitmap.Reset();
+
+    if (priv->wic_bitmap) {
+        bool result = BlendWICBitmapToBitmap(priv->wic_bitmap.Get(), context.GetBitmap(), 0, 0);
+        if (!result) {
+            log_->e("TextRendererDirectWrite: BlendWICBitmapToBitmap() failed");
+        }
+        priv->wic_bitmap.Reset();
+    }
 }
 
 auto TextRendererDirectWrite::DrawChar(TextRenderContext& render_ctx, int target_x, int target_y,
@@ -432,7 +439,8 @@ auto TextRendererDirectWrite::DrawChar(TextRenderContext& render_ctx, int target
                                        float stroke_width, int char_width, int char_height, float aspect_ratio,
                                        std::optional<UnderlineInfo> underline_info,
                                        TextRenderFallbackPolicy fallback_policy) -> TextRenderStatus {
-    if (!render_ctx.GetPrivate()) {
+    auto render_ctx_priv = static_cast<TextRenderContextPrivateDirectWrite*>(render_ctx.GetPrivate());
+    if (!render_ctx_priv || !render_ctx_priv->d2d_render_target) {
         log_->e("TextRendererDirectWrite: Invalid TextRenderContext, BeginDraw() failed or not called");
         return TextRenderStatus::kOtherError;
     }

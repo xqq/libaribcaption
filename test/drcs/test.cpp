@@ -84,7 +84,11 @@ int main(int argc, const char* argv[]) {
                           region.height * scale_factor,
                           PixelFormat::kRGBA8888);
         Canvas canvas(region_bmp);
-        TextRenderContext text_render_ctx = text_renderer.BeginDraw(region_bmp);
+        std::optional<TextRenderContext> text_render_ctx = text_renderer.BeginDraw(region_bmp);
+        if (!text_render_ctx) {
+            fprintf(stderr, "text_renderer.BeginDraw() failed\n");
+            continue;
+        }
 
         for (CaptionChar& ch : region.chars) {
             // background
@@ -121,7 +125,7 @@ int main(int argc, const char* argv[]) {
                     fprintf(stderr, "drcs_renderer.DrawDRCS() returned error\n");
                 }
             } else {
-                auto render_status = text_renderer.DrawChar(text_render_ctx, x, y,
+                auto render_status = text_renderer.DrawChar(*text_render_ctx, x, y,
                                                             ch.codepoint, style, ch.text_color, stroke_color,
                                                             stroke_width, char_width, char_height,
                                                             (float)char_width / (float)char_height,
@@ -141,7 +145,7 @@ int main(int argc, const char* argv[]) {
             }
         }
 
-        text_renderer.EndDraw(text_render_ctx);
+        text_renderer.EndDraw(*text_render_ctx);
         caption_canvas.DrawBitmap(region_bmp, region.x * scale_factor, region.y * scale_factor);
     }
 

@@ -118,7 +118,11 @@ auto RegionRenderer::RenderCaptionRegion(const CaptionRegion& region,
                   ScaleHeight(region.height, region.y),
                   PixelFormat::kRGBA8888);
     Canvas canvas(bitmap);
-    TextRenderContext text_render_ctx = text_renderer_->BeginDraw(bitmap);
+    std::optional<TextRenderContext> text_render_ctx = text_renderer_->BeginDraw(bitmap);
+    if (!text_render_ctx) {
+        log_->e("RegionRenderer: TextRenderer::BeginDraw() failed");
+        return Err(RegionRenderError::kOtherError);
+    }
 
     for (const CaptionChar& ch : region.chars) {
         int section_x = ScaleX(ch.x) - ScaleX(region.x);
@@ -197,7 +201,7 @@ auto RegionRenderer::RenderCaptionRegion(const CaptionRegion& region,
         // Draw char
         if (type == CaptionCharType::kText) {
             auto draw_char = [&](uint32_t codepoint, TextRenderFallbackPolicy policy) -> TextRenderStatus {
-                return text_renderer_->DrawChar(text_render_ctx, char_x, char_y,
+                return text_renderer_->DrawChar(*text_render_ctx, char_x, char_y,
                                                 codepoint, style, ch.text_color, stroke_color,
                                                 stroke_width, char_width, char_height, aspect_ratio,
                                                 underline_info, policy);
@@ -238,7 +242,7 @@ auto RegionRenderer::RenderCaptionRegion(const CaptionRegion& region,
             }
         } else if (replace_drcs_ && type == CaptionCharType::kDRCSReplaced) {
             // Draw replaced DRCS (alternative ucs4)
-            TextRenderStatus status = text_renderer_->DrawChar(text_render_ctx, char_x, char_y,
+            TextRenderStatus status = text_renderer_->DrawChar(*text_render_ctx, char_x, char_y,
                                                                ch.codepoint, style, ch.text_color, stroke_color,
                                                                stroke_width, char_width, char_height, aspect_ratio,
                                                                underline_info, TextRenderFallbackPolicy::kAutoFallback);
@@ -285,7 +289,7 @@ auto RegionRenderer::RenderCaptionRegion(const CaptionRegion& region,
         }
     }
 
-    text_renderer_->EndDraw(text_render_ctx);
+    text_renderer_->EndDraw(*text_render_ctx);
 
     // If there's no successfully rendered char, return RegionRenderError
     if (char_count > 0 && succeed == 0) {

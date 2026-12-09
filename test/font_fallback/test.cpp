@@ -80,10 +80,13 @@ TextRenderStatus DrawSingleChar(TextRenderer& renderer,
                                 Bitmap* out_bitmap = nullptr) {
     Bitmap local_bmp(64, 64, PixelFormat::kRGBA8888);
     Bitmap& bmp = out_bitmap ? *out_bitmap : local_bmp;
-    TextRenderContext rctx = renderer.BeginDraw(bmp);
+    std::optional<TextRenderContext> rctx = renderer.BeginDraw(bmp);
+    if (!rctx) {
+        return TextRenderStatus::kOtherError;
+    }
     TextRenderStatus status = renderer.DrawChar(
-        rctx, 0, 0, ucs4, CharStyle::kCharStyleDefault, kWhite, kBlack, 0.0f, 36, 36, 1.0f, std::nullopt, policy);
-    renderer.EndDraw(rctx);
+        *rctx, 0, 0, ucs4, CharStyle::kCharStyleDefault, kWhite, kBlack, 0.0f, 36, 36, 1.0f, std::nullopt, policy);
+    renderer.EndDraw(*rctx);
     return status;
 }
 

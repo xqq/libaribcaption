@@ -2448,6 +2448,56 @@ void RunFreeTypeUnusableFallbackTests(Context& ctx) {
 }
 #endif
 
+#if defined(ARIBCC_USE_CORETEXT) || defined(ARIBCC_USE_DIRECTWRITE)
+void RunBeginEndDrawErrorPathTests(Context& ctx,
+                                   FontProvider& fp,
+                                   TextRendererType renderer_type,
+                                   const char* label) {
+    printf("Running BeginDraw/EndDraw error-path tests (%s)...\n", label);
+
+    auto tr = TextRenderer::Create(renderer_type, ctx, fp);
+    bool tr_ok = tr && tr->Initialize();
+    CHECK(tr_ok);
+    if (!tr_ok) {
+        return;
+    }
+    tr->SetFontFamily({"sans-serif"});
+
+    // 1. Real BeginDraw() failure on a 0x0 bitmap returns std::nullopt
+    {
+        Bitmap empty_bmp = Bitmap::FromImage(Image{});
+        std::optional<TextRenderContext> rctx = tr->BeginDraw(empty_bmp);
+        CHECK(!rctx.has_value());
+    }
+
+    // 2. Direct null-private TextRenderContext is rejected by DrawChar() and ignored by EndDraw()
+    {
+        Bitmap valid_bmp(64, 64, PixelFormat::kRGBA8888);
+        TextRenderContext null_priv_ctx(valid_bmp);
+        TextRenderStatus status = tr->DrawChar(
+            null_priv_ctx, 0, 0, U'A', CharStyle::kCharStyleDefault, kWhite, kBlack, 0.0f, 36, 36, 1.0f,
+            std::nullopt, TextRenderFallbackPolicy::kAutoFallback);
+        CHECK(status == TextRenderStatus::kOtherError);
+        tr->EndDraw(null_priv_ctx);
+    }
+
+    // 3. Post-EndDraw DrawChar() returns kOtherError and double EndDraw() is a safe no-op
+    {
+        Bitmap valid_bmp(64, 64, PixelFormat::kRGBA8888);
+        std::optional<TextRenderContext> rctx = tr->BeginDraw(valid_bmp);
+        CHECK(rctx.has_value());
+        if (rctx) {
+            tr->EndDraw(*rctx);
+            TextRenderStatus status = tr->DrawChar(
+                *rctx, 0, 0, U'A', CharStyle::kCharStyleDefault, kWhite, kBlack, 0.0f, 36, 36, 1.0f,
+                std::nullopt, TextRenderFallbackPolicy::kAutoFallback);
+            CHECK(status == TextRenderStatus::kOtherError);
+            tr->EndDraw(*rctx);
+        }
+    }
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -2463,9 +2513,11 @@ int main() {
 #if defined(ARIBCC_USE_CORETEXT)
     {
         auto fp = FontProvider::Create(FontProviderType::kCoreText, ctx);
-        CHECK(fp && fp->Initialize());
-        if (fp) {
+        bool fp_ok = fp && fp->Initialize();
+        CHECK(fp_ok);
+        if (fp_ok) {
             RunMockProviderTests(ctx, *fp, TextRendererType::kCoreText, "CoreText");
+            RunBeginEndDrawErrorPathTests(ctx, *fp, TextRendererType::kCoreText, "CoreText");
         }
         RunRealPlatformTests(ctx, FontProviderType::kCoreText, TextRendererType::kCoreText, "CoreText", true);
         RunCoreTextMemoryFontTests(ctx);
@@ -2480,6 +2532,9 @@ int main() {
         CHECK(fp_ok);
         bool expect_os_fallback =
             fp_ok && DirectWriteSupportsSystemFallback(static_cast<FontProviderDirectWrite&>(*fp));
+        if (fp_ok) {
+            RunBeginEndDrawErrorPathTests(ctx, *fp, TextRendererType::kDirectWrite, "DirectWrite");
+        }
         RunRealPlatformTests(ctx, FontProviderType::kDirectWrite, TextRendererType::kDirectWrite, "DirectWrite",
                              expect_os_fallback);
         RunDirectWriteTests(ctx);
